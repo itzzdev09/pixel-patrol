@@ -18,7 +18,7 @@ export default {
   inputs: [],
   group: 'Summary',
   scope: 'file',
-  info: 'Sunburst view of the **file and folder hierarchy**.\n\nClick a slice to zoom in; click the center to zoom out.',
+  info: 'Sunburst view of the **file and folder hierarchy**.\n\nClick a folder to zoom in; click the center to zoom out. Click a file to open it in the image inspector.',
   label: 'File Structure Sunburst',
   shortLabel: 'Folder Structure',
 
@@ -112,7 +112,7 @@ export default {
         container.closest('.widget-card')?.querySelector('.widget-scope-badge'),
         mode === 'images' ? 'image' : 'file');
 
-      ctx.plot.append(container.querySelector('.sunburst-plot-area'), [{
+      const plotDiv = ctx.plot.append(container.querySelector('.sunburst-plot-area'), [{
         type:          'sunburst',
         ids,
         labels,
@@ -126,6 +126,11 @@ export default {
       }], {
         margin: { l: 0, r: 0, t: 30, b: 0 },
         height: 550,
+      });
+      // Only file slices carry a file_row_number; folders just zoom.
+      plotDiv?.on?.('plotly_click', (e) => {
+        const frn = e?.points?.[0]?.customdata?.[3];
+        if (frn != null) ctx.openInspector?.(frn);
       });
       ctx.plot.renderDomGroupLegend?.(container);
 
@@ -143,7 +148,8 @@ async function countFiles(ctx) {
 }
 
 // One row per folder (with file count + size) when rolled up, else one per file.
-// For the file-level case, is_mixed flags files whose images span multiple groups.
+// For the file-level case, is_mixed flags files whose images span multiple groups
+// and __frn__ is the row of the file's first image, which a click on the file inspects.
 function fetchSunburstRows(ctx, { foldersOnly, pathWhere }) {
   const gcExpr = ctx.sql.groupCol();
   const src    = ctx.sql.perFile(pathWhere);
@@ -159,14 +165,16 @@ function fetchSunburstRows(ctx, { foldersOnly, pathWhere }) {
       `)
     : ctx.queryRows(`
         WITH mixed AS (
-          SELECT "path", COUNT(DISTINCT ${gcExpr}) > 1 AS is_mixed
+          SELECT "path", COUNT(DISTINCT ${gcExpr}) > 1 AS is_mixed,
+                 MIN("file_row_number")::BIGINT AS __frn__
           FROM pp_data ${pathWhere}
           GROUP BY "path"
         )
         SELECT pp_file."path", ${gcExpr} AS __group__,
                pp_file.__n_images__::INTEGER AS __images__,
                pp_file."size_bytes"::BIGINT AS __size__,
-               COALESCE(m.is_mixed, false) AS is_mixed
+               COALESCE(m.is_mixed, false) AS is_mixed,
+               m.__frn__
         FROM ${src}
         LEFT JOIN mixed m ON pp_file."path" = m."path"
       `);
@@ -189,6 +197,7 @@ function buildHierarchy(rows, colorMap, { foldersOnly, mode }) {
       images:  num(r.__images__),
       bytes:   num(r.__size__),
       isMixed: !foldersOnly && Boolean(r.is_mixed),
+      frn:     foldersOnly || r.__frn__ == null ? null : Number(r.__frn__),
     };
   });
 
@@ -198,6 +207,7 @@ function buildHierarchy(rows, colorMap, { foldersOnly, mode }) {
   const nodeGroups = { [rootName]: new Set() };
   const nodeParent = { [rootName]: '' };
   const nodeLabel  = { [rootName]: rootName };
+  const nodeFrn    = {};
 
   for (const rec of normalised) {
     const { path, group } = rec;
@@ -216,6 +226,7 @@ function buildHierarchy(rows, colorMap, { foldersOnly, mode }) {
       nodeGroups[fileId] = rec.isMixed ? new Set([group, '__mixed__']) : new Set([group]);
       nodeParent[fileId] = parentId;
       nodeLabel[fileId]  = parts[parts.length - 1] || fileId;
+      nodeFrn[fileId]    = rec.frn;
     }
 
     let cur = foldersOnly ? fileId : getParentId(fileId, sep, rootName);
@@ -251,7 +262,7 @@ function buildHierarchy(rows, colorMap, { foldersOnly, mode }) {
     labels.push(nodeLabel[id] ?? id);
     parents.push(nodeParent[id] ?? '');
     values.push(value);
-    customdata.push([s.files, s.images, s.bytes]);
+    customdata.push([s.files, s.images, s.bytes, nodeFrn[id] ?? null]);
     const uniqueGroups = nodeGroups[id] ?? new Set();
     colors.push(uniqueGroups.size === 1 ? groupColor([...uniqueGroups][0]) : MIXED_COLOR);
   }

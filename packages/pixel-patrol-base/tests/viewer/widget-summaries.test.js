@@ -155,6 +155,31 @@ describe('sunburst widget', () => {
     expect(await sunburst.requiresData(makeCtx({ rows: [{ n: 1 }] }))).toBe(false);
     expect(await sunburst.requiresData(makeCtx({ rows: [{ n: 2 }] }))).toBe(true);
   });
+
+  it('opens the inspector for a clicked file, not for a folder', async () => {
+    const ctx = makeCtx({
+      allCols: ['path', 'size_bytes'],
+      rows: sql => (sql.includes('AS n') ? [{ n: 2 }] : [
+        { path: '/data/a/one.tif', __group__: '__ALL__', __images__: 1, __size__: 10, is_mixed: false, __frn__: 0 },
+        { path: '/data/b/two.tif', __group__: '__ALL__', __images__: 1, __size__: 20, is_mixed: false, __frn__: 7 },
+      ]),
+    });
+    let trace, click;
+    ctx.colorMap = {};
+    ctx.plot.append = (_, [t]) => {
+      trace = t;
+      return { on: (event, handler) => { if (event === 'plotly_click') click = handler; } };
+    };
+    const opened = [];
+    ctx.openInspector = frn => opened.push(frn);
+
+    await sunburst.render(document.createElement('div'), ctx);
+    for (const label of ['a', 'one.tif', 'two.tif']) {
+      click({ points: [{ customdata: trace.customdata[trace.labels.indexOf(label)] }] });
+    }
+
+    expect(opened).toEqual([0, 7]);
+  });
 });
 
 describe('image-table widget · overviewMessage', () => {
