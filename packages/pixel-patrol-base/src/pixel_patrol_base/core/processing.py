@@ -61,6 +61,7 @@ from pixel_patrol_base.utils.df_utils import add_parent_level_columns
 from pixel_patrol_base.core.processing_config import ProcessingConfig
 from pixel_patrol_base.core.record import Record, record_from
 from pixel_patrol_base.core.specs import is_kind_match, is_record_matching_processor
+from pixel_patrol_base.core.system_memory import memory_info
 from pixel_patrol_base.exceptions import UserValueError
 
 # Dask sets distributed.* loggers to INFO at import time - suppress after importing.
@@ -1335,8 +1336,9 @@ def _coordinate_pipeline(
     _chunk_info: list = [None]  # mutable slot: Optional[str] for closure mutation
 
     def _update_pbar_postfix() -> None:
-        vm = psutil.virtual_memory()
-        postfix: Dict[str, str] = {"RAM": f"{vm.used / 1024**3:.1f}/{vm.total / 1024**3:.1f} GB"}
+        mem = memory_info()
+        postfix: Dict[str, str] = {
+            "RAM": f"{(mem.total - mem.available) / 1024**3:.1f}/{mem.total / 1024**3:.1f} GB"}
         if _chunk_info[0]:
             postfix["chunks"] = _chunk_info[0]
         pbar.set_postfix(postfix, refresh=False)
@@ -1689,7 +1691,8 @@ def _get_or_create_client(config: ProcessingConfig) -> Generator[Tuple[Any, bool
     except ValueError:
         n_workers_cpu = config.max_workers if config.max_workers is not None else os.cpu_count()
         worker_mem_bytes = config.effective_mb_per_worker() * 1024 * 1024
-        usable_ram = psutil.virtual_memory().available * _AVAILABLE_RAM_PACKING_FRACTION
+        available_ram = memory_info().available
+        usable_ram = available_ram * _AVAILABLE_RAM_PACKING_FRACTION
         n_workers_ram = max(1, int(usable_ram / worker_mem_bytes))
         n_workers = min(n_workers_cpu, n_workers_ram)
         if n_workers < n_workers_cpu:
@@ -1697,7 +1700,7 @@ def _get_or_create_client(config: ProcessingConfig) -> Generator[Tuple[Any, bool
                 "Using %d workers instead of %d: each gets %.1f GB (--mb-per-worker) and only "
                 "%.1f GB RAM is free. Lower --mb-per-worker for more workers.",
                 n_workers, n_workers_cpu, config.effective_mb_per_worker() / 1024,
-                psutil.virtual_memory().available / 2**30,
+                available_ram / 2**30,
             )
         logger.debug("_get_or_create_client: starting LocalCluster n_workers=%s", n_workers)
         # Ignore SIGINT before forking workers so they inherit SIG_IGN and don't
